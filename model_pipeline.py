@@ -1,8 +1,11 @@
 """Modular ML pipeline for heart disease prediction."""
 
 import logging
+from contextlib import contextmanager
 
 import joblib
+import mlflow
+import mlflow.sklearn
 import pandas as pd
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestClassifier
@@ -21,8 +24,22 @@ from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 logger = logging.getLogger(__name__)
 
+mlflow.set_tracking_uri("sqlite:///mlflow.db")
+mlflow.set_experiment("heart-disease")
+
 TARGET = "HeartDisease"
 ZERO_MEANS_MISSING = ["Cholesterol", "RestingBP"]
+
+
+@contextmanager
+def mlflow_run(run_name):
+    """Use the current MLflow run, or start one if needed."""
+    active_run = mlflow.active_run()
+    if active_run is not None:
+        yield active_run
+    else:
+        with mlflow.start_run(run_name=run_name) as run:
+            yield run
 
 
 def prepare_data(path, test_size=0.2, random_state=42):
@@ -36,13 +53,20 @@ def prepare_data(path, test_size=0.2, random_state=42):
     Returns:
         tuple: X_train, X_test, y_train, y_test
     """
+    if mlflow.active_run() is not None:
+        mlflow.log_params({"test_size": test_size, "data_random_state": random_state})
+
     df = pd.read_csv(path)
     if TARGET not in df.columns:
         raise ValueError(f"Column '{TARGET}' not found in {path}")
+
     n_before = len(df)
     df = df.drop_duplicates()
     logger.info(
-        "Loaded %s: %d rows (%d after dropping duplicates)", path, n_before, len(df)
+        "Loaded %s: %d rows (%d after dropping duplicates)",
+        path,
+        n_before,
+        len(df),
     )
 
     for col in ZERO_MEANS_MISSING:
@@ -54,19 +78,16 @@ def prepare_data(path, test_size=0.2, random_state=42):
     X = df.drop(columns=TARGET)
     y = df[TARGET]
     return train_test_split(
-        X, y, test_size=test_size, stratify=y, random_state=random_state
+        X,
+        y,
+        test_size=test_size,
+        stratify=y,
+        random_state=random_state,
     )
 
 
 def train_model(X_train, y_train, n_estimators=200, random_state=42):
-    """Build and train a preprocessing + Random Forest pipeline.
-
-    The imputer, encoder and scaler live inside the pipeline, so they are
-    saved together with the model.
-
-    Returns:
-        Pipeline: the fitted model.
-    """
+    """Build and train a preprocessing + Random Forest pipeline."""
     cat_cols = X_train.select_dtypes(exclude="number").columns.tolist()
     num_cols = X_train.select_dtypes(include="number").columns.tolist()
 
@@ -85,31 +106,46 @@ def train_model(X_train, y_train, n_estimators=200, random_state=42):
             ),
         ]
     )
+
     model = Pipeline(
         [
             ("prep", preprocessing),
             (
                 "clf",
                 RandomForestClassifier(
-                    n_estimators=n_estimators, random_state=random_state
+                    n_estimators=n_estimators,
+                    random_state=random_state,
                 ),
             ),
         ]
     )
-    logger.info("Training on %d rows (%d trees)", len(X_train), n_estimators)
-    model.fit(X_train, y_train)
+
+    with mlflow_run("train"):
+        logger.info("Training on %d rows (%d trees)", len(X_train), n_estimators)
+        model.fit(X_train, y_train)
+        mlflow.log_params(
+            {
+                "n_estimators": n_estimators,
+                "model_random_state": random_state,
+            }
+        )
+        mlflow.sklearn.log_model(
+            model,
+            name="heart-disease-model",
+            skops_trusted_types=[
+                "numpy.dtype",
+                "sklearn.tree._tree.Tree",
+            ],
+        )
     return model
 
 
 def evaluate_model(model, X_test, y_test):
-    """Evaluate the model on the test set.
-
-    Returns:
-        dict: accuracy, precision, recall, f1, roc_auc, confusion_matrix.
-    """
+    """Evaluate the model and log its metrics to MLflow."""
     y_pred = model.predict(X_test)
     y_proba = model.predict_proba(X_test)[:, 1]
-    return {
+
+    metrics = {
         "accuracy": accuracy_score(y_test, y_pred),
         "precision": precision_score(y_test, y_pred),
         "recall": recall_score(y_test, y_pred),
@@ -117,6 +153,17 @@ def evaluate_model(model, X_test, y_test):
         "roc_auc": roc_auc_score(y_test, y_proba),
         "confusion_matrix": confusion_matrix(y_test, y_pred).tolist(),
     }
+
+    with mlflow_run("evaluation"):
+        mlflow.log_metrics(
+            {
+                name: float(value)
+                for name, value in metrics.items()
+                if name != "confusion_matrix"
+            }
+        )
+
+    return metrics
 
 
 def save_model(model, path="model.joblib"):
@@ -129,6 +176,8 @@ def load_model(path="model.joblib"):
     """Load a saved model from disk."""
     logger.info("Loading model from %s", path)
     return joblib.load(path)
+
+
 def predict(model, features):
     """Predict heart-disease class and probability for one patient."""
     row = pd.DataFrame([features])

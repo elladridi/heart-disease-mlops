@@ -8,6 +8,7 @@ from prefect import flow, task
 from model_pipeline import (
     evaluate_model,
     load_model,
+    mlflow_run,
     prepare_data,
     save_model,
     train_model,
@@ -141,25 +142,28 @@ def api_flow():
 def all_flow():
     install_dependencies()
     code_flow()
-    data = prepare_data_task()
-    model = train_model_task(data)
-    save_model_task(model)
-    evaluate_model_task(model, data)
+    with mlflow_run("all"):
+        data = prepare_data_task()
+        model = train_model_task(data)
+        save_model_task(model)
+        evaluate_model_task(model, data)
 
 
 @flow(name="train")
 def train_flow():
     install_dependencies()
-    data = prepare_data_task()
-    model = train_model_task(data)
-    save_model_task(model)
+    with mlflow_run("train"):
+        data = prepare_data_task()
+        model = train_model_task(data)
+        save_model_task(model)
 
 
 @flow(name="evaluate")
 def evaluate_flow():
-    data = prepare_data_task()
-    model = load_model_task()
-    evaluate_model_task(model, data)
+    with mlflow_run("evaluate"):
+        data = prepare_data_task()
+        model = load_model_task()
+        evaluate_model_task(model, data)
 
 
 if __name__ == "__main__":
