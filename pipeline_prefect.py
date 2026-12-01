@@ -55,8 +55,8 @@ def quality_check_task():
 
 @task
 def security_check_task():
-    # The pipeline uses subprocess to run its checks; skip those two
-    # Bandit rules while scanning the rest of these files.
+    # Skip these Bandit rules because this file deliberately runs
+    # fixed local commands to launch the checks and API.
     subprocess.run(
         [
             sys.executable,
@@ -75,6 +75,23 @@ def security_check_task():
 def run_tests_task():
     subprocess.run(
         [sys.executable, "-m", "pytest"],
+        check=True,
+    )
+
+
+@task
+def start_api_task():
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "uvicorn",
+            "app:app",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "8000",
+        ],
         check=True,
     )
 
@@ -115,6 +132,11 @@ def code_flow():
     run_tests_task()
 
 
+@flow(name="api")
+def api_flow():
+    start_api_task()
+
+
 @flow(name="all")
 def all_flow():
     install_dependencies()
@@ -144,7 +166,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--flow",
-        choices=["all", "train", "evaluate", "code"],
+        choices=["all", "train", "evaluate", "code", "api"],
         default="all",
     )
     selected_flow = parser.parse_args().flow
@@ -155,5 +177,7 @@ if __name__ == "__main__":
         train_flow()
     elif selected_flow == "evaluate":
         evaluate_flow()
-    else:
+    elif selected_flow == "code":
         code_flow()
+    else:
+        api_flow()

@@ -129,3 +129,15 @@ def load_model(path="model.joblib"):
     """Load a saved model from disk."""
     logger.info("Loading model from %s", path)
     return joblib.load(path)
+def predict(model, features):
+    """Predict heart-disease class and probability for one patient."""
+    row = pd.DataFrame([features])
+    prediction = int(model.predict(row)[0])
+
+    positive_class_index = list(model.classes_).index(1)
+    probability = float(model.predict_proba(row)[0][positive_class_index])
+
+    return {
+        "prediction": prediction,
+        "heart_disease_probability": probability,
+    }
